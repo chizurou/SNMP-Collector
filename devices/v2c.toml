@@ -1,0 +1,6 @@
+enabled = false
+ip = "192.0.2.4"
+vendor = "H3C"
+credential = "legacy"
+interval = 120
+formats = ["txt"]

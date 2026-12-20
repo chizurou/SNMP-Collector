@@ -1,0 +1,8 @@
+credentials.toml
+credentials.enc
+.env
+*.key
+*.jar
+target/
+output/
+__pycache__/

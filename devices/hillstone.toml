@@ -1,0 +1,10 @@
+enabled = false
+ip = "192.0.2.3"
+vendor = "hillstone"
+# name = "Core-01"
+# by = "name"
+# timestamp = false
+# interval = 60
+# formats = ["json"]
+# [oids]
+# ifDescr1 = "1.3.6.1.2.1.2.2.1.2.1"

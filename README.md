@@ -1,0 +1,309 @@
+# SNMP Collector 1.1 使用手册
+
+在 Windows 或 Linux 上通过命令行定时读取多台设备的 SNMPv2c 和 SNMPv3 数据。默认每 300 秒采集一次，按 **设备名称_IP_采集时间** 同时生成 TXT、JSON 和 Excel 文件。
+
+[快速开始](#quick) · [目录结构](#files) · [命令行](#cli) · [配置参数](#params) · [六种命名方式](#names) · [多设备示例](#examples) · [凭据保护](#vault) · [输出和排错](#output)
+
+> 从旧版升级时，先备份配置，在新目录解压。复用旧 defaults.toml 时将 by 改为 "name_ip"，timestamp 改为 true，并检查设备文件是否单独覆盖了这两个值。不要覆盖生产凭据。
+
+<a id="quick"></a>
+## 1. 从解压到第一次采集
+
+使用 Java 21，完整解压并进入包含 snmp-collector.jar 的目录。运行发行包无需 Maven 或 Python。以下步骤假设当前目录尚无 credentials.toml。
+
+### 1.1 准备凭据
+
+Windows PowerShell 中先通过文件夹的“属性 → 安全 → 高级”限制访问，仅保留采集账号和必要的系统管理账号。再执行以下命令。
+
+```powershell
+java -version
+Copy-Item -Path .\credentials.example.toml -Destination .\credentials.toml
+notepad.exe .\credentials.toml
+```
+
+Linux 下以采集账号执行以下命令。
+
+```bash
+java -version
+umask 077
+cp -n credentials.example.toml credentials.toml
+chmod 600 credentials.toml
+vi credentials.toml
+```
+
+使用 v3 时在 office 组填写设备的用户名、认证和加密口令。使用 v2c 时填写 legacy 组的只读团体字。只需填写实际使用的组。不要把口令写在命令行。
+
+### 1.2 启用一台设备
+
+所有模板默认关闭。将 devices/huawei.toml 的内容替换为下例，换成实际管理 IP。下例假设已配置 office 组。
+
+```toml
+enabled = true
+ip = "192.0.2.10"
+vendor = "Huawei"
+name = "HW-Core"
+credential = "office"
+```
+
+### 1.3 验证后开始运行
+
+```bash
+java -jar snmp-collector.jar --check
+java -jar snmp-collector.jar --device huawei --once
+```
+
+第一条命令应显示“已启用 1 台”。第二条命令会联网，成功后请查看 output/huawei/ 下的结果。确认数据正确后运行以下命令持续采集，按 Ctrl+C 停止。
+
+```bash
+java -jar snmp-collector.jar
+```
+
+<a id="files"></a>
+## 2. 程序目录结构
+
+下表以解压根目录为基准。程序目录和配置根目录可以分开，使用 --config 指定后，标为“配置”的文件与目录都从该位置读取。
+
+| 路径 | 类别 | 作用 |
+|---|---|---|
+| snmp-collector.jar | 运行 | 命令行入口 |
+| lib/ | 运行 | SNMP4J、TOML、Excel 等依赖，保留在 JAR 旁边 |
+| defaults.toml | 配置 | 公共参数和默认 OID |
+| credentials.example.toml | 模板 | 首次使用时复制，程序不会直接加载该模板 |
+| credentials.toml | 配置 | 自建明文凭据文件 |
+| credentials.enc | 配置 | 可选密文，与明文二选一 |
+| devices/ | 配置 | 每台设备一个 .toml，只扫描这一层 |
+| devices/huawei.toml、h3c.toml、hillstone.toml | 模板 | 华为、华三、山石示例，继承公共凭据组 |
+| devices/v2c.toml | 模板 | 引用 legacy 组的 v2c 示例 |
+| output/ | 运行生成 | 每个设备 ID 一个子目录，可用 --out 改位置 |
+| src/Main.java | 开发 | 参数解析、配置合并、SNMP 请求、命名与调度 |
+| src/Vault.java | 开发 | 凭据加载、权限检查和加解密 |
+| src/Export.java | 开发 | 三种文件格式及临时文件替换 |
+| pom.xml | 开发 | Maven 构建描述 |
+| test.py、testenc.py | 测试 | 本地模拟采集、跨语言密文互通检查 |
+| README.md | 文档 | 本使用手册 |
+
+**设备 ID 与设备名称可以不同。** 文件 devices/core01.toml 的 ID 为 core01，命令用 --device core01，输出目录为 output/core01/。其中的 name = "HW-Core" 决定文件名里的设备名称。修改配置文件名会改变输出目录。
+
+<a id="cli"></a>
+## 3. 命令行参数
+
+| 参数 | 默认行为 | 用途 |
+|---|---|---|
+| --help | 不显示帮助 | 打印参数列表后退出 |
+| --config DIR | 当前工作目录 | 指定含 defaults.toml、devices 和凭据的根目录 |
+| --out DIR | 配置根目录下的 output | 指定输出根目录，程序仍会建立设备子目录 |
+| --device ID | 所有启用设备 | 精确匹配不带 .toml 的文件名，区分大小写，不会强制启用设备 |
+| --check | 不单独检查 | 加载凭据并检查启用设备的主要参数，不测试网络和写入权限 |
+| --once | 周期运行 | 每台选中设备采集一次后退出 |
+| --encrypt | 不生成密文 | 读取明文并创建 credentials.enc，随后退出 |
+
+相对路径基于启动命令时的工作目录。路径包含空格时加双引号。--encrypt、--check、--once 建议分开执行，程序按此顺序优先处理。
+
+```powershell
+java -jar snmp-collector.jar --config "D:\SNMP Config" --out "D:\SNMP Data" --device core01 --once
+```
+
+```bash
+java -jar snmp-collector.jar --config /etc/snmp-collector --out /var/lib/snmp-collector
+```
+
+程序启动即采集，同一设备不重叠运行。并发上限为 8 台。每次请求超时 3 秒，重试 1 次。耗时超出周期会跳过错过的周期。上述并发和超时值在 1.1 中固定。修改配置后需重启。
+
+<a id="params"></a>
+## 4. 配置参数参考
+
+配置使用 UTF-8 TOML。普通参数写在 [oids] 前面，否则会被当作指标。布尔值 true、false 和整数不加引号。设备参数优先于 defaults.toml，公共配置优先于代码内置值。enabled 只从设备文件读取。
+
+### 4.1 随包 defaults.toml
+
+```toml
+credential = "office"
+interval = 300
+port = 161
+formats = ["txt", "json", "xlsx"]
+by = "name_ip"
+timestamp = true
+
+[oids]
+sysName = "1.3.6.1.2.1.1.5.0"
+sysDescr = "1.3.6.1.2.1.1.1.0"
+sysUpTime = "1.3.6.1.2.1.1.3.0"
+ifNumber = "1.3.6.1.2.1.2.1.0"
+```
+
+### 4.2 设备及公共参数
+
+| 参数 | 类型 | 默认或要求 | 说明 |
+|---|---|---|---|
+| enabled | 布尔 | 省略时 true，模板显式 false | 建议新设备调试前先关闭 |
+| ip | 字符串 | 必填 | 设备管理 IPv4 或 IPv6 地址，端口单独设置 |
+| port | 整数 | 161 | UDP 端口，1 至 65535 |
+| vendor | 字符串 | 空 | 输出中的厂商标签，不会自动加载私有 MIB |
+| name | 字符串 | 空 | 自定义设备名称，自动取名规则见第 5 节 |
+| credential | 字符串 | 随包 office | 必须匹配一个凭据组，决定协议版本 |
+| interval | 整数 | 300 | 秒，至少 1 |
+| formats | 字符串数组 | 随包三种全开 | 合并后必填，非空，仅接受 txt、json、xlsx，设备数组整体替换公共数组 |
+| by | 字符串 | name_ip | name_ip、name 或 ip |
+| timestamp | 布尔 | true | 追加时间，false 时替换同名文件 |
+| inherit_oids | 布尔 | true | false 只读取本设备配置的指标 |
+| [oids] | TOML 表 | 合并后至少一项 | 指标名映射到数字实例 OID，设备同名键覆盖公共键 |
+
+### 4.3 凭据组参数
+
+每个表名都是自定义组名。多台设备可引用同一组。以下占位文字须在本地替换，组名与设备中的 credential 保持一致。
+
+```toml
+[office]
+version = "3"
+user = "monitor"
+auth = "SHA256"
+auth_password = '替换为设备认证口令'
+priv_password = '替换为设备加密口令'
+
+[legacy]
+version = "2c"
+community = '替换为只读团体字'
+```
+
+| 字段 | 适用版本 | 取值 |
+|---|---|---|
+| version | 全部 | 字符串 "3" 或 "2c" |
+| user | v3 | 非空用户名 |
+| auth | v3 | 默认 SHA256，可选 SHA 表示 SHA-1 |
+| auth_password | v3 | 认证口令，至少 8 个字符 |
+| priv_password | v3 | 加密口令，至少 8 个字符 |
+| community | v2c | 非空只读团体字 |
+
+v3 固定为 authPriv 和 AES128。v2c 没有传输加密，建议限制管理网络和采集源地址。文件加密只保护本地凭据。Java 版不读取旧版环境变量口令。
+
+<a id="names"></a>
+## 5. 六种命名方式
+
+假设配置文件为 devices/core01.toml，名称为 HW-Core，IP 为 192.0.2.10。以下文件均保存在 output/core01/，JSON 与 Excel 只更换扩展名。
+
+| by | timestamp | 文件名示例 | 保存行为 |
+|---|---|---|---|
+| **name_ip** | **true** | HW-Core_192.0.2.10_20261220_153025_123456.txt | **默认，保留历史** |
+| name_ip | false | HW-Core_192.0.2.10.txt | 覆盖同名文件 |
+| name | true | HW-Core_20261220_153025_123456.txt | 保留历史 |
+| name | false | HW-Core.txt | 覆盖同名文件 |
+| ip | true | 192.0.2.10_20261220_153025_123456.txt | 保留历史 |
+| ip | false | 192.0.2.10.txt | 覆盖同名文件 |
+
+例如只让某台设备按名称和 IP 覆盖保存，在该设备的 [oids] 之前写入以下两行。
+
+```toml
+by = "name_ip"
+timestamp = false
+```
+
+- 名称优先取手填 name。按名称命名且未手填时，即使指标列表未包含 sysName，也会额外请求该 OID。名称为空或该实例不可读时回退到 IP，不重复拼接 IP。请求超时会使本轮失败。
+- 文件名时间取采集机完成读取时的本地时间，格式 yyyyMMdd_HHmmss_SSSSSS。最后六位为秒的小数部分。三个格式共用同一个时间。
+- 名称中的空格、斜杠等替换为下划线，去掉首尾点，名称部分最多保留 60 个 Java 字符单元。IPv6 冒号替换为下划线。
+- 覆盖只作用于同一路径。设备更名、换 IP 或切换规则可能留下旧文件。保留历史时程序不会自动清理磁盘。
+
+<a id="examples"></a>
+## 6. 多设备和 OID 示例
+
+以下两台设备可以并行运行，使用第 4 节的公共配置与凭据组。
+
+### 6.1 华三交换机，每分钟采集公共指标并增加两个实例
+
+保存为 devices/h3c-core.toml。沿用默认名称和 IP 加时间，输出三种文件。
+
+```toml
+enabled = true
+ip = "192.0.2.11"
+vendor = "H3C"
+credential = "office"
+interval = 60
+
+[oids]
+sysLocation = "1.3.6.1.2.1.1.6.0"
+ifDescr1 = "1.3.6.1.2.1.2.2.1.2.1"
+```
+
+### 6.2 山石防火墙，每两分钟仅更新一个 JSON
+
+保存为 devices/fw01.toml。输出文件为 output/fw01/192.0.2.12.json。
+
+```toml
+enabled = true
+ip = "192.0.2.12"
+vendor = "Hillstone"
+credential = "legacy"
+interval = 120
+formats = ["json"]
+by = "ip"
+timestamp = false
+inherit_oids = false
+
+[oids]
+sysName = "1.3.6.1.2.1.1.5.0"
+sysUpTime = "1.3.6.1.2.1.1.3.0"
+```
+
+1.1 使用精确 GET，不自动遍历子树。标量通常带 .0，表项应提供完整索引。示例 ifDescr1 假设接口索引为 1，实际索引须向设备确认。CPU、内存、温度等私有指标需按型号和固件的 MIB 填写。
+
+<a id="vault"></a>
+## 7. 明文与加密凭据
+
+**无人值守运行**可采用独立低权限账号和受限的 credentials.toml。支持 POSIX 权限的文件系统上，程序会拒绝组或其他用户有权限的明文文件。Windows 需自行检查 ACL。配置目录、备份和采集结果也应限制访问。
+
+**交互解锁**适合人工启动。程序兼容 Python 版的 scrypt 和 Fernet 凭据格式。
+
+1. 先用 --check 验证明文配置，并安全备份原件。
+2. 执行下方命令，在终端两次输入相同的主口令，至少 12 个字符。
+3. 程序生成 credentials.enc，保留原明文。把明文移出配置根目录，妥善保管。两者共存会拒绝启动。
+4. 再执行 --check 和 --once 验证。每次启动输入一次主口令，后续采集周期无需再次输入。程序不提供找回主口令功能。
+
+```bash
+java -jar snmp-collector.jar --encrypt
+```
+
+更换口令时，在另一个受保护目录编辑备份的 credentials.toml，用 --config 指向该目录执行 --encrypt。保留原密文备份，验证新配置后再切换。程序拒绝直接覆盖已有密文。
+
+<a id="output"></a>
+## 8. 结果格式、故障处理和退出码
+
+TXT 使用带 BOM 的 UTF-8 和制表符分隔，含表头。JSON 为对象数组，XLSX 在 SNMP 工作表中按文本写入，避免长计数器丢失精度。
+
+| 字段 | 含义 | 示例 |
+|---|---|---|
+| time | 带时区偏移的采集时间 | 2026-12-20T15:30:25.123456+08:00 |
+| ip | 设备管理地址 | 192.0.2.10 |
+| vendor | 厂商标签 | Huawei |
+| name | 设备名称或回退值 | HW-Core |
+| metric | 指标配置键 | sysName |
+| oid | 数字实例 OID | 1.3.6.1.2.1.1.5.0 |
+| status | 读取状态 | OK 或 unavailable |
+| value | 返回值，TimeTicks 单位为百分之一秒 | HW-Core |
+
+TXT 示例，列之间为实际制表符。
+
+```text
+time	ip	vendor	name	metric	oid	status	value
+2026-12-20T15:30:25.123456+08:00	192.0.2.10	Huawei	HW-Core	sysName	1.3.6.1.2.1.1.5.0	OK	HW-Core
+2026-12-20T15:30:25.123456+08:00	192.0.2.10	Huawei	HW-Core	sysUpTime	1.3.6.1.2.1.1.3.0	OK	8640000
+```
+
+**覆盖模式需特别注意部分成功。** 部分实例不可读时仍会写入结果并覆盖旧文件，对应值在 JSON 中为 null，TXT 和 Excel 中为空。所有配置项不可读或请求超时时，本轮不写文件。每种格式单独替换，磁盘写入异常时可能只有部分格式更新。
+
+--once 全部成功返回 0，任一设备失败或存在不可读指标返回 1。启动异常也会返回非零值。持续模式会在下一周期重试。可用 PowerShell 的 $LASTEXITCODE 或 Bash 的 $? 查看上条命令退出码。
+
+| 现象 | 优先检查 |
+|---|---|
+| --check 显示 0 台 | 模板默认关闭，检查 enabled 和 --config。未指定 --device 时，0 台也可以通过检查 |
+| 没有匹配的启用设备 | --device 填文件名去掉扩展名，检查大小写 |
+| 找不到 defaults.toml 或 devices | 切换工作目录或显式传入 --config |
+| 缺少凭据组 | 对照 credential 和组名，确认已复制模板 |
+| 超时、认证失败或 v3 REPORT | 检查 IP、UDP 端口、来源 ACL、版本、认证算法和口令 |
+| 单项 unavailable | 检查 OID 的 .0、表索引以及设备上的只读视图 |
+| 文件名仍按旧规则 | 检查设备文件的 by 和 timestamp 是否覆盖公共配置 |
+| Excel 无法覆盖 | 关闭打开该工作簿的应用，并检查输出目录写权限 |
+
+## 9. 源码构建和本地测试
+
+发行包可直接运行。修改源码后可用 JDK 21 和 Maven 在 pom.xml 所在目录执行 mvn package，部署时保留 target/snmp-collector.jar 和 target/lib/，并另行提供配置根目录。
+
+可选测试脚本在发行包根目录运行。test.py 使用本机回环 UDP 16161 模拟两种协议，需要 Python 3.12、pysnmp 7.1.38、cryptography、openpyxl。testenc.py 需要支持伪终端的环境及 pexpect、cryptography。测试使用临时凭据，不需要生产设备口令。
