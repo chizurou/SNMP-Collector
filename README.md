@@ -1,10 +1,29 @@
-# SNMP Collector 1.2 使用手册
+# SNMP Collector 1.3 使用手册
 
 在 Windows 或 Linux 上通过命令行定时读取多台设备的 SNMPv2c 和 SNMPv3 数据。默认每 300 秒采集一次，按 **设备名称_IP_采集时间** 同时生成 TXT、JSON 和 Excel 文件。
 
 [快速开始](#quick) · [目录结构](#files) · [命令行](#cli) · [配置参数](#params) · [六种命名方式](#names) · [多设备示例](#examples) · [凭据保护](#vault) · [输出和排错](#output)
 
 > 从旧版升级时，先备份配置，在新目录解压。复用旧 defaults.toml 时将 by 改为 "name_ip"，timestamp 改为 true，并检查设备文件是否单独覆盖了这两个值。不要覆盖生产凭据。
+
+## 1.3 升级与 WALK 快速使用
+
+完整解压到新目录，保留 lib 和 JAR 的相对位置。复制旧配置并备份凭据。原有只含 [oids] 的设备会继续按原规则 GET 并保留八列输出。启用 WALK 请参照 devices/h3c-walk.toml。模板默认禁用，不含真实口令。
+
+1. 单台升级时保留原设备文件开头的地址、认证、周期和命名选项，移除原有测试指标段。在第一个表之前设置 inherit_oids = false，再复制模板的 [oids] 和 [walk] 两个表。重复键会使 TOML 无法解析。
+2. [oids] 使用完整实例，如 sysName.0。每个 [walk] 条目使用数字列 OID，不带行索引，不加 .0。支持仅配置 [walk]。同一表中设备键优先，inherit_oids 同时控制公共 [oids] 与 [walk]。同一列配置多个别名只遍历一次，输出保留别名。
+3. --check 检查配置，--once 进行网络测试。检查结果中的 index、label、status 和 value。不要把 Slot 编号当作实体索引，接口按返回的 ifIndex 对应名称。输出包含所有可读行，可能含逻辑接口和没有传感器的实体。
+
+| 顶层参数 | 默认值 | 取值和用途 |
+|---|---|---|
+| max_repetitions | 10 | 1 至 100，每个 GETBULK 请求单列最多返回的实例数。0 强制逐条 GETNEXT。收到 tooBig 或空批次时减半直至 GETNEXT，超时不会自动重发为 GETNEXT |
+| walk_limit | 4096 | 1 至 100000，单列最多允许的实例数。超限、中途超时或索引不递增会终止本轮，不写入残缺文件 |
+
+启用 WALK 时 TXT、JSON、Excel 在原字段后追加 index（相对列根的实例后缀，GET 行为空）和 label。完整 OID 仍在 oid 中。以模板中的单列根为单位，采集器把同一轮同一索引的 ifName 或 ifDescr 关联到接口行，把 entPhysicalName 或 entPhysicalDescr 关联到华三实体行。请保留名称和描述列，未读到时 label 为空。程序不猜测主板或物理端口。
+
+华三温度列的 65535 标记为 INVALID，原值仍保留。零值不会自动删除。INVALID 仅计数，不单独导致非零退出。空列标记 unavailable，部分空列会使 --once 返回 1，其他成功数据仍写入。请求超时和 v3 REPORT 记录在控制台，整轮失败时保留旧文件。接口字节数为累计量。模板能否读到有效温度和内存取决于设备实现和 SNMP 视图。
+
+本地回归测试 python test_walk.py 使用与 test.py 相同的依赖，在回环 UDP 16163 模拟 v2c 和 v3 SHA/AES128 设备，覆盖稀疏索引、分页、GETNEXT、三种导出、无效温度和超限保护。
 
 <a id="quick"></a>
 ## 1. 从解压到第一次采集
@@ -75,6 +94,7 @@ java -jar snmp-collector.jar
 | devices/huawei.toml、h3c.toml、hillstone.toml | 模板 | 华为、华三、山石示例，继承公共凭据组 |
 | devices/v2c.toml | 模板 | 引用 legacy 组的 v2c 示例 |
 | output/ | 运行生成 | 每个设备 ID 一个子目录，可用 --out 改位置 |
+| src/Walker.java | 开发 | GET、GETBULK 和 GETNEXT、索引映射和温度检查 |
 | src/Main.java | 开发 | 参数解析、配置合并、SNMP 请求、命名与调度 |
 | src/Vault.java | 开发 | 凭据加载、权限检查和加解密 |
 | src/Export.java | 开发 | 三种文件格式及临时文件替换 |
@@ -107,7 +127,7 @@ java -jar snmp-collector.jar --config "D:\SNMP Config" --out "D:\SNMP Data" --de
 java -jar snmp-collector.jar --config /etc/snmp-collector --out /var/lib/snmp-collector
 ```
 
-程序启动即采集，同一设备不重叠运行。并发上限为 8 台。每次请求超时 3 秒，重试 1 次。耗时超出周期会跳过错过的周期。上述并发和超时值在 1.2 中固定。修改配置后需重启。
+程序启动即采集，同一设备不重叠运行。并发上限为 8 台。每次请求超时 3 秒，重试 1 次。耗时超出周期会跳过错过的周期。上述并发和超时值在 1.3 中固定。修改配置后需重启。
 
 <a id="params"></a>
 ## 4. 配置参数参考
@@ -146,7 +166,7 @@ ifNumber = "1.3.6.1.2.1.2.1.0"
 | by | 字符串 | name_ip | name_ip、name 或 ip |
 | timestamp | 布尔 | true | 追加时间，false 时替换同名文件 |
 | inherit_oids | 布尔 | true | false 只读取本设备配置的指标 |
-| [oids] | TOML 表 | 合并后至少一项 | 指标名映射到数字实例 OID，设备同名键覆盖公共键 |
+| [oids] | TOML 表 | 与 [walk] 合计至少一项 | 指标名映射到数字实例 OID，设备同名键覆盖公共键 |
 
 ### 4.3 凭据组参数
 
@@ -288,7 +308,7 @@ sysName = "1.3.6.1.2.1.1.5.0"
 sysUpTime = "1.3.6.1.2.1.1.3.0"
 ```
 
-1.2 使用精确 GET，不自动遍历子树。标量通常带 .0，表项应提供完整索引。示例 ifDescr1 假设接口索引为 1，实际索引须向设备确认。CPU、内存、温度等私有指标需按型号和固件的 MIB 填写。
+[oids] 使用精确 GET。遍历请使用 [walk]。标量通常带 .0，表项应提供完整索引。示例 ifDescr1 假设接口索引为 1，实际索引须向设备确认。CPU、内存、温度等私有指标需按型号和固件的 MIB 填写。
 
 <a id="vault"></a>
 ## 7. 明文与加密凭据

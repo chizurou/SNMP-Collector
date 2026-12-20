@@ -14,7 +14,7 @@ class Export {
     }
   }
 
-  static List<String> keys =
+  static final List<String> BASE =
       List.of("time", "ip", "vendor", "name", "metric", "oid", "status", "value");
 
   static void save(Path dir, String stem, List<Object> formats, List<List<String>> rows)
@@ -22,6 +22,8 @@ class Export {
     Files.createDirectories(dir);
     var files = new LinkedHashMap<Path, Path>();
     var table = new ArrayList<List<String>>();
+    var keys = new ArrayList<>(BASE);
+    if (rows.getFirst().size() > BASE.size()) keys.addAll(List.of("index", "label"));
     table.add(keys);
     table.addAll(rows);
     try {
@@ -34,14 +36,14 @@ class Export {
                 var book = new Workbook(stream, "SNMP", "1.0")) {
               var ws = book.newWorksheet("SNMP");
               ws.freezePane(0, 1);
-              for (int j = 0; j < 8; j++) {
+              for (int j = 0; j < keys.size(); j++) {
                 ws.width(j, j == 7 ? 60 : j == 0 || j == 5 ? 40 : 20);
                 for (int i = 0; i < table.size(); i++) {
                   String value = table.get(i).get(j);
                   if (value != null) ws.value(i, j, value);
                 }
               }
-              ws.range(0, 0, 0, 7).style().bold().fillColor("BFE1EB").set();
+              ws.range(0, 0, 0, keys.size() - 1).style().bold().fillColor("BFE1EB").set();
             }
           }
           case "txt" -> {
@@ -62,7 +64,7 @@ class Export {
             var objects = new ArrayList<Map<String, String>>();
             for (var row : rows) {
               var obj = new LinkedHashMap<String, String>();
-              for (int j = 0; j < 8; j++) obj.put(keys.get(j), row.get(j));
+              for (int j = 0; j < keys.size(); j++) obj.put(keys.get(j), row.get(j));
               objects.add(obj);
             }
             Files.writeString(

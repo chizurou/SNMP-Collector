@@ -29,7 +29,8 @@ public class Main {
     Map<String, String> cred = new HashMap<>();
     Map<String, String> metrics = new LinkedHashMap<>();
     List<Object> formats;
-    int interval, port;
+    int interval, port, batch, limit;
+    Map<String, String> walks = new LinkedHashMap<>();
 
     String str(String key) {
       return (String) c.getOrDefault(key, "");
@@ -39,12 +40,12 @@ public class Main {
       return Math.toIntExact((Long) c.getOrDefault(key, def));
     }
 
-    void add(TomlTable t) {
+    void add(Map<String, String> dest, TomlTable t) {
       if (t != null)
         for (String k : t.keySet()) {
           String oid = t.getString(List.of(k)).replaceFirst("^\\.", "");
           if (!oid.matches("[012](\\.\\d+)+")) throw new IllegalArgumentException("OID " + k);
-          metrics.put(k, oid);
+          dest.put(k, oid);
         }
     }
 
@@ -67,9 +68,17 @@ public class Main {
           || !Set.of("json", "txt", "xlsx").containsAll(formats)
           || !Set.of("ip", "name", "name_ip").contains(str("by"))
           || !(c.get("timestamp") instanceof Boolean)) throw new Exception("检查端口、周期、格式、命名配置");
-      if ((boolean) c.getOrDefault("inherit_oids", true)) add(base.getTable("oids"));
-      add(local.getTable("oids"));
-      if (metrics.isEmpty()) throw new Exception("缺少 OID");
+      if ((boolean) c.getOrDefault("inherit_oids", true)) {
+        add(metrics, base.getTable("oids"));
+        add(walks, base.getTable("walk"));
+      }
+      add(metrics, local.getTable("oids"));
+      add(walks, local.getTable("walk"));
+      if (metrics.isEmpty() && walks.isEmpty()) throw new Exception("缺少 [oids] 或 [walk]");
+      batch = num("max_repetitions", 10);
+      limit = num("walk_limit", 4096);
+      if (batch < 0 || batch > 100 || limit < 1 || limit > 100000)
+        throw new Exception("max_repetitions 0..100, walk_limit 1..100000");
       resolveCredentials(local, pool);
     }
 
@@ -146,55 +155,45 @@ public class Main {
         var vals = new LinkedHashMap<String, String>();
         var ids = new LinkedHashSet<>(metrics.values());
         if (!str("by").equals("ip") && str("name").isBlank()) ids.add(SYS);
-        for (String oid : ids) {
-          PDU p = v3 ? new ScopedPDU() : new PDU();
-          p.setType(PDU.GET);
-          p.add(new VariableBinding(new OID(oid)));
-          var event = snmp.send(p, target);
-          var r = event.getResponse();
-          if (r == null
-              || r.getType() != PDU.RESPONSE
-              || r.getErrorStatus() != 0
-              || r.size() != 1
-              || !r.get(0).getOid().equals(new OID(oid)))
-            throw new Exception(
-                "请求失败 "
-                    + oid
-                    + " "
-                    + (r == null
-                        ? "超时或认证失败"
-                        : r.getType() == PDU.REPORT ? "v3 REPORT" : r.getErrorStatusText()));
-          var b = r.get(0);
-          var v = b.getVariable();
-          vals.put(
-              oid,
-              b.isException()
-                  ? null
-                  : v instanceof TimeTicks tt
-                      ? Long.toString(tt.getValue())
-                      : v instanceof OctetString os && os.getClass() == OctetString.class
-                          ? Export.decode(os.getValue())
-                          : v.toString());
+        var client = new Walker(snmp, target, v3, batch, limit);
+        for (String oid : ids) vals.put(oid, client.get(oid));
+        record Item(String metric, String oid, String index) {}
+        var items = new ArrayList<Item>();
+        metrics.forEach((k, v) -> items.add(new Item(k, v, "")));
+        var cache = new HashMap<String, Map<String, String>>();
+        for (var m : walks.entrySet()) {
+          String root = m.getValue();
+          if (!cache.containsKey(root)) cache.put(root, client.walk(root));
+          var results = cache.get(root);
+          if (results.isEmpty()) items.add(new Item(m.getKey(), root, ""));
+          else
+            for (String oid : results.keySet()) {
+              vals.put(oid, results.get(oid));
+              items.add(new Item(m.getKey(), oid, oid.substring(root.length() + 1)));
+            }
         }
-        if (metrics.values().stream().allMatch(k -> vals.get(k) == null))
+        if (items.stream().noneMatch(i -> vals.get(i.oid()) != null))
           throw new Exception("所有 OID 不可读");
         String name = str("name");
         if (name.isBlank()) name = vals.get(SYS);
         if (name == null || name.isBlank()) name = ip;
         var now = OffsetDateTime.now();
         var rows = new ArrayList<List<String>>();
-        for (var m : metrics.entrySet()) {
-          String value = vals.get(m.getValue());
-          rows.add(
-              Arrays.asList(
-                  now.toString(),
-                  ip,
-                  str("vendor"),
-                  name,
-                  m.getKey(),
-                  m.getValue(),
-                  value == null ? "unavailable" : "OK",
-                  value));
+        var missing = new LinkedHashSet<String>();
+        int invalid = 0;
+        for (var item : items) {
+          String oid = item.oid(), value = vals.get(oid), status = Walker.status(oid, value);
+          if (value == null) missing.add(item.metric());
+          if (status.equals("INVALID")) invalid++;
+          var row =
+              new ArrayList<>(
+                  Arrays.asList(
+                      now.toString(), ip, str("vendor"), name, item.metric(), oid, status, value));
+          if (!walks.isEmpty()) {
+            row.add(item.index());
+            row.add(Walker.label(oid, vals));
+          }
+          rows.add(row);
         }
         String stem =
             (!str("by").equals("ip") ? name : ip)
@@ -208,9 +207,20 @@ public class Main {
         if ((boolean) c.get("timestamp"))
           stem += now.format(DateTimeFormatter.ofPattern("_yyyyMMdd_HHmmss_SSSSSS"));
         Export.save(out.resolve(id), stem, formats, rows);
-        var missing =
-            metrics.keySet().stream().filter(k -> vals.get(metrics.get(k)) == null).toList();
-        System.out.println(now + " " + id + " v" + version + " " + stem + " 不可读 " + missing);
+        System.out.println(
+            now
+                + " "
+                + id
+                + " v"
+                + version
+                + " "
+                + stem
+                + " 共 "
+                + rows.size()
+                + " 行，无效值 "
+                + invalid
+                + "，不可读 "
+                + missing);
         return missing.isEmpty();
       }
     }
