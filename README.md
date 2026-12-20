@@ -1,10 +1,37 @@
-# SNMP Collector 1.3.1 使用手册
+# SNMP Collector 1.3.3 使用手册
 
 在 Windows 或 Linux 上通过命令行定时读取多台设备的 SNMPv2c 和 SNMPv3 数据。默认每 300 秒采集一次，按 **设备名称_IP_采集时间** 同时生成 TXT、JSON 和 Excel 文件。
 
 [快速开始](#quick) · [GET、WALK 与 GETBULK](#walk) · [华三配置](#h3c) · [目录结构](#files) · [命令行](#cli) · [配置参数](#params) · [六种命名方式](#names) · [多设备示例](#examples) · [凭据保护](#vault) · [输出和排错](#output)
 
 > 从旧版升级时，先备份配置，在新目录解压。复用旧 defaults.toml 时将 by 改为 "name_ip"，timestamp 改为 true，并检查设备文件是否单独覆盖了这两个值。不要覆盖生产凭据。
+
+## 1.3.3 输出字段开关
+
+TXT、JSON、Excel 共用以下八个开关。未设置的字段默认显示。设备文件逐项覆盖 defaults.toml，设备未写的开关继承公共设置。参数放在 [oids] 和 [walk] 前，修改后重启。请使用布尔值，不加引号。
+
+**从 1.3.2 升级**时旧 defaults.toml 里显式设置的 false 仍然有效。要恢复全部字段，请删除相应设置或改为 true。GET 默认八列，启用 WALK 时再增加 index 和 label。metric 和 value 始终保留。
+
+以下为最精简的示例（全部关闭），可以直接放在设备配置文件顶部。
+
+```toml
+include_time = false   # 记录时间，与文件名 timestamp 无关
+include_ip = false     # IP 列，采集目标 ip 仍必填
+include_vendor = false # 厂商
+include_name = false   # 设备名称
+include_oid = false    # 完整实例 OID
+include_status = false # OK、unavailable、INVALID
+include_index = false  # WALK 实例后缀
+include_label = false  # WALK 关联的实体或接口名称
+```
+
+```text
+metric	value
+CPU使用率	3
+内存使用率	61
+```
+
+WALK 遍历多个接口时建议保留 include_index 或 include_label，避免同名指标无法区分。隐藏列不会改变采集、文件命名、控制台提示或退出码。隐藏状态后无效温度 65535 仍然保留。不可读值在 JSON 中为 null，在 TXT 和 Excel 中为空。
 
 ## 1.3.1 输出目录选择
 
@@ -25,7 +52,7 @@ java -jar snmp-collector.jar --out ./data --device-dirs
 <a id="walk"></a>
 ## SNMP GET、WALK 与 GETBULK 使用详解
 
-**要采集所有接口，把列 OID 写进 `[walk]`，然后照常运行 `--once`。** 无需添加 `--walk` 命令行参数。V1.2 用户需要同时更新 JAR 和 lib/。原来仅含 `[oids]` 的配置仍输出八列。
+**要采集所有接口，把列 OID 写进 `[walk]`，然后照常运行 `--once`。** 无需添加 `--walk` 命令行参数。V1.2 用户需要同时更新 JAR 和 lib/。仅含 `[oids]` 的配置默认输出八列。
 
 [WALK 遍历哪一位？](#walk-index) · [选择查询方式](#methods) · [华三完整配置](#h3c) · [切换 GETNEXT](#bulk) · [输出示例](#results) · [故障排查](#trouble)
 
@@ -168,7 +195,7 @@ WALK 从指定列开始，沿递增 OID 查询，到达列外或表尾即停止�
 <a id="results"></a>
 ### D. 怎样看输出
 
-只要配置了 WALK，三种格式都会追加 `index` 和 `label`。以下为同一条模拟记录的三种展示，示例索引不代表实际端口编号。
+配置 WALK 时，三种格式默认追加 `index` 和 `label`。以下为八个 include 开关全部开启时同一条模拟记录的三种展示，示例索引不代表实际端口编号。
 
 **TXT** 使用制表符分隔。
 
@@ -213,7 +240,7 @@ time	ip	vendor	name	metric	oid	status	value	index	label
 
 | 现象 | 建议操作 |
 |---|---|
-| 只看到原来的八列 | 确认运行 1.3 JAR，检查设备 ID 和小写 [walk] 表头，修改后重启 |
+| 没有 index 和 label 列 | 确认运行 1.3 JAR，检查设备 ID 和小写 [walk] 表头，修改后重启 |
 | 某一列 unavailable | 检查是否误加实例索引，核对型号支持和 SNMP 读取视图。部分空列仍写文件，--once 返回 1 |
 | 有数据但 label 为空 | 保留模板中的名称与描述列，检查这些列是否有相同索引的可读值 |
 | 温度为 65535 | 查找同列其他实体的有效温度。INVALID 仅计数，本身不会使 --once 返回 1 |
@@ -541,10 +568,10 @@ TXT 使用带 BOM 的 UTF-8 和制表符分隔，含表头。JSON 为对象数�
 | name | 设备名称或回退值 | HW-Core |
 | metric | 指标配置键 | sysName |
 | oid | 数字实例 OID | 1.3.6.1.2.1.1.5.0 |
-| status | 读取状态 | OK 或 unavailable |
+| status | 可选读取状态 | OK、INVALID 或 unavailable |
 | value | 返回值，TimeTicks 单位为百分之一秒 | HW-Core |
 
-TXT 示例，列之间为实际制表符。
+完整字段 TXT 示例（八个 include 开关均为 true），列之间为实际制表符。
 
 ```text
 time	ip	vendor	name	metric	oid	status	value

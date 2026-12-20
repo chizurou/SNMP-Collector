@@ -1,3 +1,12 @@
+# 输出列默认显示，改为 false 可隐藏。index、label 仅用于 WALK。
+include_time = true
+include_ip = true
+include_vendor = true
+include_name = true
+include_oid = true
+include_status = true
+include_index = true
+include_label = true
 device_dir = true # false 表示直接写入输出根目录
 credential = "office"
 interval = 300

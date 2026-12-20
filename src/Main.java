@@ -46,6 +46,7 @@ public class Main {
   static class Device {
     String id, ip, version;
     boolean deviceDir;
+    final Set<String> hidden = new HashSet<>();
     Map<String, Object> c = new HashMap<>();
     Map<String, String> cred = new HashMap<>();
     Map<String, String> metrics = new LinkedHashMap<>();
@@ -79,6 +80,13 @@ public class Main {
       if (!(c.getOrDefault("device_dir", true) instanceof Boolean configured))
         throw new Exception("device_dir 必须是 true 或 false");
       deviceDir = folderOverride == null ? configured : folderOverride;
+      for (String field :
+          List.of("time", "ip", "vendor", "name", "oid", "status", "index", "label")) {
+        String key = "include_" + field;
+        if (!(c.getOrDefault(key, true) instanceof Boolean enabled))
+          throw new Exception(key + " 必须是 true 或 false");
+        if (!enabled) hidden.add(field);
+      }
       ip = str("ip");
       if (!ip.matches("[0-9.]+|[a-fA-F0-9:]*:[a-fA-F0-9:.]*")) throw new Exception("IP");
       java.net.InetAddress.getByName(ip);
@@ -231,7 +239,7 @@ public class Main {
         if ((boolean) c.get("timestamp"))
           stem += now.format(DateTimeFormatter.ofPattern("_yyyyMMdd_HHmmss_SSSSSS"));
         if (!deviceDir && !(boolean) c.get("timestamp")) reserve(id, stem, formats);
-        Export.save(deviceDir ? out.resolve(id) : out, stem, formats, rows);
+        Export.save(deviceDir ? out.resolve(id) : out, stem, formats, rows, hidden);
         System.out.println(
             now
                 + " "

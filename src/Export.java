@@ -17,15 +17,19 @@ class Export {
   static final List<String> BASE =
       List.of("time", "ip", "vendor", "name", "metric", "oid", "status", "value");
 
-  static void save(Path dir, String stem, List<Object> formats, List<List<String>> rows)
+  static void save(
+      Path dir, String stem, List<Object> formats, List<List<String>> rows, Set<String> hidden)
       throws Exception {
     Files.createDirectories(dir);
     var files = new LinkedHashMap<Path, Path>();
     var table = new ArrayList<List<String>>();
     var keys = new ArrayList<>(BASE);
     if (rows.getFirst().size() > BASE.size()) keys.addAll(List.of("index", "label"));
+    var columns = new ArrayList<Integer>();
+    for (int i = 0; i < keys.size(); i++) if (!hidden.contains(keys.get(i))) columns.add(i);
+    keys.removeAll(hidden);
     table.add(keys);
-    table.addAll(rows);
+    for (var row : rows) table.add(columns.stream().map(row::get).toList());
     try {
       for (Object fmt : formats) {
         Path f = Files.createTempFile(dir, "snmp", ".tmp");
@@ -37,7 +41,13 @@ class Export {
               var ws = book.newWorksheet("SNMP");
               ws.freezePane(0, 1);
               for (int j = 0; j < keys.size(); j++) {
-                ws.width(j, j == 7 ? 60 : j == 0 || j == 5 ? 40 : 20);
+                ws.width(
+                    j,
+                    switch (keys.get(j)) {
+                      case "value" -> 60;
+                      case "time", "oid" -> 40;
+                      default -> 20;
+                    });
                 for (int i = 0; i < table.size(); i++) {
                   String value = table.get(i).get(j);
                   if (value != null) ws.value(i, j, value);
@@ -62,7 +72,7 @@ class Export {
           }
           case "json" -> {
             var objects = new ArrayList<Map<String, String>>();
-            for (var row : rows) {
+            for (var row : table.subList(1, table.size())) {
               var obj = new LinkedHashMap<String, String>();
               for (int j = 0; j < keys.size(); j++) obj.put(keys.get(j), row.get(j));
               objects.add(obj);

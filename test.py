@@ -52,6 +52,8 @@ name="测试/A"
         assert load_workbook(root/'d0/测试_A.xlsx').active.max_row==5
         assert len(json.loads((root/'d0/测试_A.json').read_text('utf8')))==4
         assert all("PySNMP" in f.read_text("utf8") for f in root.glob("*/*.json"))
+        for f in root.glob('*/*.json'):
+            assert list(json.loads(f.read_text('utf8'))[0])==['time','ip','vendor','name','metric','oid','status','value']
         cred.unlink()
         for i in range(2):
             device=root/'devices'/f'd{i}.toml'

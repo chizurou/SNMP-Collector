@@ -32,10 +32,16 @@ async def test():
         root=Path(tmp)
         shutil.copy('defaults.toml',root)
         (root/'devices').mkdir()
+        defaults=root/'defaults.toml'
+        base=''.join(line for line in defaults.read_text().splitlines(True) if not line.startswith('include_'))
+        defaults.write_text(base)
         for proto in ['2c','3']:
             auth='community="demo-read"' if proto=='2c' else 'user="demo"\nauth="SHA"\nauth_password="auth-demo"\npriv_password="priv-demo"'
             (root/'devices'/f'{proto}.toml').write_text(f'''ip="127.0.0.1"
 port=16163
+include_time={str(proto=='3').lower()}
+include_status=true
+include_oid={str(proto=='3').lower()}
 name="demo"
 version="{proto}"
 {auth}
@@ -57,14 +63,35 @@ rx="1.3.6.1.2.1.31.1.1.1.6"
             assert len(rows)==10,rows
             assert [(r['index'],r['label'],r['status']) for r in rows if r['metric']=='temp']==[('1','Chassis','INVALID'),('2','Slot','INVALID'),('501','Board','OK')]
             assert [r['label'] for r in rows if r['metric']=='rx']==['GE1/0/1','GE1/0/2']
-            assert load_workbook(p.with_suffix('.xlsx')).active.max_column==10
+            expected=['ip','vendor','name','metric','status','value','index','label']
+            if p.parent.name=='3':
+                expected=['time','ip','vendor','name','metric','oid','status','value','index','label']
+            assert list(rows[0])==expected
+            sheet=load_workbook(p.with_suffix('.xlsx')).active
+            assert list(sheet.values)[0]==tuple(expected)
+            assert list(sheet.values)[1]==tuple(rows[0].values())
             with p.with_suffix('.txt').open(encoding='utf-8-sig') as f:
-                assert len(list(csv.DictReader(f,delimiter='\t')))==10
+                assert list(csv.DictReader(f,delimiter='\t'))==rows
         assert len(list((root/'output').glob('*/*.json')))==2
         for f in (root/'devices').glob('*'):
             f.write_text(f.read_text().replace('max_repetitions=2','max_repetitions=0'))
         assert await run()==0
-        flat=root/'flat'
+        keys='time ip vendor name oid status index label'.split()
+        defaults.write_text(''.join(f'include_{k}=false\n' for k in keys)+base)
+        for f in (root/'devices').glob('*'):
+            text=''.join(line for line in f.read_text().splitlines(True) if not line.startswith('include_'))
+            f.write_text(('include_ip=true\ninclude_index=true\n' if f.stem=='3' else '')+text)
+        assert await run()==0
+        for result in (root/'output').glob('*/*.json'):
+            expected=['metric','value'] if result.parent.name=='2c' else ['ip','metric','value','index']
+            rows=json.loads(result.read_text())
+            assert list(rows[0])==expected and len(rows)==10
+            assert [r['value'] for r in rows if r['metric']=='temp']==['65535','65535','38']
+            with result.with_suffix('.txt').open(encoding='utf-8-sig') as stream:
+                assert list(csv.DictReader(stream,delimiter='\t'))==rows
+            sheet=load_workbook(result.with_suffix('.xlsx')).active
+            assert list(sheet.values)==[tuple(expected)]+[tuple(r.values()) for r in rows]
+        flat=root/'flat' 
         assert await run('--flat','--out',str(flat))==1  # same name and IP
         assert len(list(flat.glob('*')))==3
         defaults=root/'defaults.toml'
