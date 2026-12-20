@@ -1,4 +1,4 @@
-# SNMP Collector 1.1 使用手册
+# SNMP Collector 1.2 使用手册
 
 在 Windows 或 Linux 上通过命令行定时读取多台设备的 SNMPv2c 和 SNMPv3 数据。默认每 300 秒采集一次，按 **设备名称_IP_采集时间** 同时生成 TXT、JSON 和 Excel 文件。
 
@@ -11,7 +11,7 @@
 
 使用 Java 21，完整解压并进入包含 snmp-collector.jar 的目录。运行发行包无需 Maven 或 Python。以下步骤假设当前目录尚无 credentials.toml。
 
-### 1.1 准备凭据
+### 1.2 准备凭据
 
 Windows PowerShell 中先通过文件夹的“属性 → 安全 → 高级”限制访问，仅保留采集账号和必要的系统管理账号。再执行以下命令。
 
@@ -69,7 +69,7 @@ java -jar snmp-collector.jar
 | lib/ | 运行 | SNMP4J、TOML、Excel 等依赖，保留在 JAR 旁边 |
 | defaults.toml | 配置 | 公共参数和默认 OID |
 | credentials.example.toml | 模板 | 首次使用时复制，程序不会直接加载该模板 |
-| credentials.toml | 配置 | 自建明文凭据文件 |
+| credentials.toml | 配置 | 可选公共明文凭据文件 |
 | credentials.enc | 配置 | 可选密文，与明文二选一 |
 | devices/ | 配置 | 每台设备一个 .toml，只扫描这一层 |
 | devices/huawei.toml、h3c.toml、hillstone.toml | 模板 | 华为、华三、山石示例，继承公共凭据组 |
@@ -107,7 +107,7 @@ java -jar snmp-collector.jar --config "D:\SNMP Config" --out "D:\SNMP Data" --de
 java -jar snmp-collector.jar --config /etc/snmp-collector --out /var/lib/snmp-collector
 ```
 
-程序启动即采集，同一设备不重叠运行。并发上限为 8 台。每次请求超时 3 秒，重试 1 次。耗时超出周期会跳过错过的周期。上述并发和超时值在 1.1 中固定。修改配置后需重启。
+程序启动即采集，同一设备不重叠运行。并发上限为 8 台。每次请求超时 3 秒，重试 1 次。耗时超出周期会跳过错过的周期。上述并发和超时值在 1.2 中固定。修改配置后需重启。
 
 <a id="params"></a>
 ## 4. 配置参数参考
@@ -140,7 +140,7 @@ ifNumber = "1.3.6.1.2.1.2.1.0"
 | port | 整数 | 161 | UDP 端口，1 至 65535 |
 | vendor | 字符串 | 空 | 输出中的厂商标签，不会自动加载私有 MIB |
 | name | 字符串 | 空 | 自定义设备名称，自动取名规则见第 5 节 |
-| credential | 字符串 | 随包 office | 必须匹配一个凭据组，决定协议版本 |
+| credential | 字符串 | 随包 office | 指定公共凭据组，设备已配齐认证时可省略 |
 | interval | 整数 | 300 | 秒，至少 1 |
 | formats | 字符串数组 | 随包三种全开 | 合并后必填，非空，仅接受 txt、json、xlsx，设备数组整体替换公共数组 |
 | by | 字符串 | name_ip | name_ip、name 或 ip |
@@ -175,6 +175,51 @@ community = '替换为只读团体字'
 | community | v2c | 非空只读团体字 |
 
 v3 固定为 authPriv 和 AES128。v2c 没有传输加密，建议限制管理网络和采集源地址。文件加密只保护本地凭据。Java 版不读取旧版环境变量口令。
+
+### 4.4 设备认证优先级（1.2 新增）
+
+认证字段直接写在 devices/设备ID.toml 顶层，放在 [oids] 之前。程序先按 credential 选择公共组，再用设备字段逐项覆盖。未填写的字段继续继承；显式空字符串会报错。没有对应组或没有公共文件时，启用的设备须能独立完成认证。缺少必填项时启动检查会指出设备和字段。defaults.toml 仍需保留。
+
+| 设备配置 | 实际行为 |
+|---|---|
+| 无认证字段 | 使用所选 credentials.toml 或 credentials.enc 中的组 |
+| 只填部分字段 | 优先使用本地字段，同版本的其他字段来自公共组 |
+| 设备指定另一版本 | 不跨版本继承用户名、口令和团体字 |
+| 没有公共文件 | 逐台指定 version 和必填凭据，v3 的 auth 省略时为 SHA256 |
+| 已有 credentials.enc | 启动仍会解锁公共文件，设备字段优先，明密文不能共存 |
+
+**独立 H3C v3 示例**，将空值替换为实际值。AES128 固定，无需配置 priv。文件中的 name、interval、formats 等仍按原规则设置。
+
+~~~toml
+enabled = true
+ip = "192.0.2.10"
+vendor = "H3C"
+version = "3"
+user = "monitor"
+auth = "SHA"
+auth_password = ''
+priv_password = ''
+~~~
+
+**独立 v2c 示例**，填写只读团体字，不要添加 v3 的 user 等字段。
+
+~~~toml
+enabled = true
+ip = "192.0.2.11"
+version = "2c"
+community = ''
+~~~
+
+**只覆盖一个字段**，以下设备沿用 office 组的用户名和两个口令，将认证算法换成 SHA。
+
+~~~toml
+enabled = true
+ip = "192.0.2.12"
+credential = "office"
+auth = "SHA"
+~~~
+
+**注意** --encrypt 只处理 credentials.toml，设备文件中的密码仍为明文。Linux 建议 chmod 600 限制设备文件，Windows 请限制 ACL。生产配置放到仓库外的目录，用 --config 指定，切勿提交真实设备口令。修改后重启。可用 python test_credentials.py 执行离线优先级检查。
 
 <a id="names"></a>
 ## 5. 六种命名方式
@@ -243,7 +288,7 @@ sysName = "1.3.6.1.2.1.1.5.0"
 sysUpTime = "1.3.6.1.2.1.1.3.0"
 ```
 
-1.1 使用精确 GET，不自动遍历子树。标量通常带 .0，表项应提供完整索引。示例 ifDescr1 假设接口索引为 1，实际索引须向设备确认。CPU、内存、温度等私有指标需按型号和固件的 MIB 填写。
+1.2 使用精确 GET，不自动遍历子树。标量通常带 .0，表项应提供完整索引。示例 ifDescr1 假设接口索引为 1，实际索引须向设备确认。CPU、内存、温度等私有指标需按型号和固件的 MIB 填写。
 
 <a id="vault"></a>
 ## 7. 明文与加密凭据

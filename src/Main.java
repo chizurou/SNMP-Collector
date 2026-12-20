@@ -26,7 +26,7 @@ public class Main {
   static class Device {
     String id, ip, version;
     Map<String, Object> c = new HashMap<>();
-    TomlTable cred;
+    Map<String, String> cred = new HashMap<>();
     Map<String, String> metrics = new LinkedHashMap<>();
     List<Object> formats;
     int interval, port;
@@ -70,21 +70,39 @@ public class Main {
       if ((boolean) c.getOrDefault("inherit_oids", true)) add(base.getTable("oids"));
       add(local.getTable("oids"));
       if (metrics.isEmpty()) throw new Exception("缺少 OID");
-      cred = pool.getTable(List.of(str("credential")));
-      if (cred == null) throw new Exception("缺少凭据组 " + str("credential"));
-      version = cred.getString("version");
-      if ("3".equals(version)) {
-        if (secret("user").isBlank()
-            || secret("auth_password").length() < 8
-            || secret("priv_password").length() < 8
-            || !Set.of("SHA", "SHA256").contains(secret("auth")))
-          throw new Exception("检查 v3 用户、算法和口令");
-      } else if (!"2c".equals(version) || secret("community").isEmpty())
-        throw new Exception("检查版本或团体字");
+      resolveCredentials(local, pool);
+    }
+
+    void resolveCredentials(TomlTable local, TomlTable pool) throws Exception {
+      String group = str("credential");
+      TomlTable shared = group.isBlank() ? null : pool.getTable(List.of(group));
+      String sharedVersion = shared == null ? null : shared.getString("version");
+      version = local.getString("version");
+      if (version == null) version = sharedVersion;
+      if (version == null) throw new Exception("未找到可用凭据组 [" + group + "]，请在设备文件中填写 version 和认证信息");
+      if (!Set.of("2c", "3").contains(version)) throw new Exception("version 仅支持字符串 2c 或 3");
+
+      // Do not inherit secrets across protocol versions, or from another device.
+      boolean inherit = version.equals(sharedVersion);
+      for (String key : List.of("user", "auth", "auth_password", "priv_password", "community")) {
+        boolean relevant = version.equals("2c") == key.equals("community");
+        if (!relevant && local.contains(key))
+          throw new Exception("字段 " + key + " 与 version 不匹配，请检查设备协议版本");
+        if (!relevant) continue;
+        String value = local.getString(key);
+        if (value == null && inherit) value = shared.getString(key);
+        if (value == null && key.equals("auth")) value = "SHA256";
+        if (value == null || value.isBlank()) throw new Exception("缺少或留空认证字段 " + key);
+        if (key.endsWith("_password") && value.length() < 8)
+          throw new Exception(key + " 至少需要 8 个字符");
+        cred.put(key, value);
+      }
+      if ("3".equals(version) && !Set.of("SHA", "SHA256").contains(secret("auth")))
+        throw new Exception("auth 仅支持 SHA 或 SHA256");
     }
 
     String secret(String k) {
-      return Objects.requireNonNullElse(cred.getString(k), k.equals("auth") ? "SHA256" : "");
+      return cred.get(k);
     }
 
     OctetString oct(String k) {

@@ -1,6 +1,12 @@
 enabled = false
 ip = "192.0.2.2"
 vendor = "h3c"
+# 可选：取消下面各行注释并填写本机凭据。没有公共组时须填写完整。
+# version = "3"
+# user = "monitor"
+# auth = "SHA"
+# auth_password = ""
+# priv_password = ""
 # name = "Core-01"
 # by = "name"
 # timestamp = false

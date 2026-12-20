@@ -1,5 +1,5 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0">
-<modelVersion>4.0.0</modelVersion><groupId>local.monitor</groupId><artifactId>snmp-collector</artifactId><version>1.0</version>
+<modelVersion>4.0.0</modelVersion><groupId>local.monitor</groupId><artifactId>snmp-collector</artifactId><version>1.2.0</version>
 <properties><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding><maven.compiler.release>21</maven.compiler.release></properties>
 <dependencies>
 <dependency><groupId>org.snmp4j</groupId><artifactId>snmp4j</artifactId><version>3.9.5</version></dependency>

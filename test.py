@@ -25,18 +25,18 @@ async def test():
         cred.write_text("""[office]
 version="3"
 user="test"
-auth_password="testpass123"
+auth_password="wrongpass123"
 priv_password="privpass123"
 [legacy]
 version="2c"
-community="demo-read"
+community="wrong-read"
 """)
         cred.chmod(0o600)
         for i in range(2):
             (root/'devices'/f'd{i}.toml').write_text(f"""ip="127.0.0.1"
 port=16161
 credential="{["office","legacy"][i]}"
-user="test"
+{'auth_password="testpass123"' if i==0 else 'community="demo-read"'}
 interval=1
 {"by='name'" if i==0 else ""}
 name="测试/A"
@@ -52,6 +52,15 @@ name="测试/A"
         assert load_workbook(root/'d0/测试_A.xlsx').active.max_row==5
         assert len(json.loads((root/'d0/测试_A.json').read_text('utf8')))==4
         assert all("PySNMP" in f.read_text("utf8") for f in root.glob("*/*.json"))
+        cred.unlink()
+        for i in range(2):
+            device=root/'devices'/f'd{i}.toml'
+            extra = 'version="3"\nuser="test"\npriv_password="privpass123"\n' if i==0 else 'version="2c"\n'
+            device.write_text(extra+device.read_text(encoding='utf8')+'inherit_oids=false\n[oids]\nsysDescr="1.3.6.1.2.1.1.1.0"\n', encoding='utf8')
+            device.chmod(0o600)
+        proc=await asyncio.create_subprocess_exec("java","-jar","snmp-collector.jar","--config",str(root),"--once")
+        assert await asyncio.wait_for(proc.wait(),20)==0
+        assert len(list((root/'output').glob('*/*.json')))==2
     e.close_dispatcher()
     print('PASS')
 os.environ['SNMP_AUTH']='testpass123'
