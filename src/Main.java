@@ -14,6 +14,26 @@ public class Main {
   static final String SYS = "1.3.6.1.2.1.1.5.0";
   static final Semaphore slots = new Semaphore(8, true);
   static Path out;
+  static Boolean folderOverride;
+  static final Map<String, String> owners = new HashMap<>();
+
+  static void setFolder(boolean enabled) {
+    if (folderOverride != null && folderOverride != enabled)
+      throw new IllegalArgumentException("--flat 和 --device-dirs 不能同时使用");
+    folderOverride = enabled;
+  }
+
+  static synchronized void reserve(String id, String stem, List<Object> formats) {
+    String key = stem.toLowerCase(Locale.ROOT);
+    for (Object fmt : formats) {
+      String owner = owners.get(key + "." + fmt);
+      if (owner != null && !owner.equals(id))
+        throw new IllegalArgumentException(
+            "输出文件冲突 " + stem + "." + fmt + " 已由 " + owner + " 使用，请调整命名或使用 --device-dirs");
+    }
+    for (Object fmt : formats) owners.put(key + "." + fmt, id);
+  }
+
   static String filter = "";
   static boolean once, check;
 
@@ -25,6 +45,7 @@ public class Main {
 
   static class Device {
     String id, ip, version;
+    boolean deviceDir;
     Map<String, Object> c = new HashMap<>();
     Map<String, String> cred = new HashMap<>();
     Map<String, String> metrics = new LinkedHashMap<>();
@@ -55,6 +76,9 @@ public class Main {
       c.put("timestamp", true);
       c.putAll(base.toMap());
       c.putAll(local.toMap());
+      if (!(c.getOrDefault("device_dir", true) instanceof Boolean configured))
+        throw new Exception("device_dir 必须是 true 或 false");
+      deviceDir = folderOverride == null ? configured : folderOverride;
       ip = str("ip");
       if (!ip.matches("[0-9.]+|[a-fA-F0-9:]*:[a-fA-F0-9:.]*")) throw new Exception("IP");
       java.net.InetAddress.getByName(ip);
@@ -206,7 +230,8 @@ public class Main {
         if (str("by").equals("name_ip") && !stem.equals(safeIp)) stem += "_" + safeIp;
         if ((boolean) c.get("timestamp"))
           stem += now.format(DateTimeFormatter.ofPattern("_yyyyMMdd_HHmmss_SSSSSS"));
-        Export.save(out.resolve(id), stem, formats, rows);
+        if (!deviceDir && !(boolean) c.get("timestamp")) reserve(id, stem, formats);
+        Export.save(deviceDir ? out.resolve(id) : out, stem, formats, rows);
         System.out.println(
             now
                 + " "
@@ -250,13 +275,17 @@ public class Main {
     for (int i = 0; i < args.length; i++)
       switch (args[i]) {
         case "--config" -> root = Path.of(args[++i]);
+        case "--flat" -> setFolder(false);
+        case "--device-dirs" -> setFolder(true);
         case "--out" -> out = Path.of(args[++i]);
         case "--device" -> filter = args[++i];
         case "--check" -> check = true;
         case "--once" -> once = true;
         case "--encrypt" -> encrypt = true;
         case "--help" -> {
-          System.out.println("--config DIR --out DIR --device ID --once --check --encrypt");
+          System.out.println(
+              "--config DIR --out DIR [--flat | --device-dirs] --device ID --once --check"
+                  + " --encrypt");
           return;
         }
         default -> throw new Exception("未知参数");

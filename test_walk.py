@@ -48,8 +48,8 @@ temp="1.3.6.1.4.1.25506.2.6.1.1.1.1.12"
 iface="1.3.6.1.2.1.2.2.1.2"
 rx="1.3.6.1.2.1.31.1.1.1.6"
 ''')
-        async def run():
-            p=await asyncio.create_subprocess_exec('java','-jar','snmp-collector.jar','--config',tmp,'--once')
+        async def run(*args):
+            p=await asyncio.create_subprocess_exec('java','-jar','snmp-collector.jar','--config',tmp,'--once',*args)
             return await asyncio.wait_for(p.wait(),25)
         assert await run()==0
         for p in (root/'output').glob('*/*.json'):
@@ -64,6 +64,22 @@ rx="1.3.6.1.2.1.31.1.1.1.6"
         for f in (root/'devices').glob('*'):
             f.write_text(f.read_text().replace('max_repetitions=2','max_repetitions=0'))
         assert await run()==0
+        flat=root/'flat'
+        assert await run('--flat','--out',str(flat))==1  # same name and IP
+        assert len(list(flat.glob('*')))==3
+        defaults=root/'defaults.toml'
+        defaults.write_text(defaults.read_text().replace('device_dir = true','device_dir = false'))
+        dev=root/'devices'/'3.toml'
+        dev.write_text('device_dir=true\n'+dev.read_text())
+        mixed=root/'mixed'
+        assert await run('--out',str(mixed))==0
+        for ext in ['json','txt','xlsx']:
+            assert (mixed/('demo_127.0.0.1.'+ext)).exists()
+            assert (mixed/'3'/('demo_127.0.0.1.'+ext)).exists()
+        assert await run('--device-dirs','--out',str(root/'dirs'))==0
+        assert len(list((root/'dirs').glob('*/*.json')))==2
+        assert await run('--flat','--device','3','--out',str(flat))==0
+        assert not (flat/'3').exists()
         before=p.read_bytes()
         for f in (root/'devices').glob('*'):
             f.write_text('walk_limit=1\n'+f.read_text())

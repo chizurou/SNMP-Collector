@@ -1,10 +1,26 @@
-# SNMP Collector 1.3 使用手册
+# SNMP Collector 1.3.1 使用手册
 
 在 Windows 或 Linux 上通过命令行定时读取多台设备的 SNMPv2c 和 SNMPv3 数据。默认每 300 秒采集一次，按 **设备名称_IP_采集时间** 同时生成 TXT、JSON 和 Excel 文件。
 
 [快速开始](#quick) · [GET、WALK 与 GETBULK](#walk) · [华三配置](#h3c) · [目录结构](#files) · [命令行](#cli) · [配置参数](#params) · [六种命名方式](#names) · [多设备示例](#examples) · [凭据保护](#vault) · [输出和排错](#output)
 
 > 从旧版升级时，先备份配置，在新目录解压。复用旧 defaults.toml 时将 by 改为 "name_ip"，timestamp 改为 true，并检查设备文件是否单独覆盖了这两个值。不要覆盖生产凭据。
+
+## 1.3.1 输出目录选择
+
+默认保留旧目录结构。在 defaults.toml 或 devices/core01.toml 顶层（任何表头之前）设置 `device_dir = false`，已有该键时直接修改。命令行优先于设备配置，设备配置优先于公共配置。变更配置需重启，不会搬移历史文件。
+
+| 选项 | 以 core01.toml、按 IP 覆盖为例 |
+|---|---|
+| device_dir = true 或 --device-dirs | output/core01/192.0.2.10.txt |
+| device_dir = false 或 --flat | output/192.0.2.10.txt |
+
+```bash
+java -jar snmp-collector.jar --device core01 --once --flat
+java -jar snmp-collector.jar --out ./data --device-dirs
+```
+
+两个命令行目录开关互斥。平铺建议按 name_ip 加时间命名。无时间戳时，同一程序进程会阻止不同设备 ID 写入同名同格式文件。不同进程或重新启动后不共享记录，仍会覆盖同名旧文件。
 
 <a id="walk"></a>
 ## SNMP GET、WALK 与 GETBULK 使用详解
@@ -274,7 +290,7 @@ java -jar snmp-collector.jar
 | devices/ | 配置 | 每台设备一个 .toml，只扫描这一层 |
 | devices/huawei.toml、h3c.toml、hillstone.toml | 模板 | 华为、华三、山石示例，继承公共凭据组 |
 | devices/v2c.toml | 模板 | 引用 legacy 组的 v2c 示例 |
-| output/ | 运行生成 | 每个设备 ID 一个子目录，可用 --out 改位置 |
+| output/ | 运行生成 | 默认每个设备 ID 一个子目录，可用 --out 改位置 |
 | src/Walker.java | 开发 | GET、GETBULK 和 GETNEXT、索引映射和温度检查 |
 | src/Main.java | 开发 | 参数解析、配置合并、SNMP 请求、命名与调度 |
 | src/Vault.java | 开发 | 凭据加载、权限检查和加解密 |
@@ -292,7 +308,9 @@ java -jar snmp-collector.jar
 |---|---|---|
 | --help | 不显示帮助 | 打印参数列表后退出 |
 | --config DIR | 当前工作目录 | 指定含 defaults.toml、devices 和凭据的根目录 |
-| --out DIR | 配置根目录下的 output | 指定输出根目录，程序仍会建立设备子目录 |
+| --flat | 依配置 | 全部选中设备直接写入输出根目录 |
+| --device-dirs | 依配置 | 强制按设备 ID 建子目录 |
+| --out DIR | 配置根目录下的 output | 指定输出根目录，与目录模式独立 |
 | --device ID | 所有启用设备 | 精确匹配不带 .toml 的文件名，区分大小写，不会强制启用设备 |
 | --check | 不单独检查 | 加载凭据并检查启用设备的主要参数，不测试网络和写入权限 |
 | --once | 周期运行 | 每台选中设备采集一次后退出 |
@@ -345,6 +363,7 @@ ifNumber = "1.3.6.1.2.1.2.1.0"
 | interval | 整数 | 300 | 秒，至少 1 |
 | formats | 字符串数组 | 随包三种全开 | 合并后必填，非空，仅接受 txt、json、xlsx，设备数组整体替换公共数组 |
 | by | 字符串 | name_ip | name_ip、name 或 ip |
+| device_dir | 布尔 | true | false 时直接写到输出根目录 |
 | timestamp | 布尔 | true | 追加时间，false 时替换同名文件 |
 | inherit_oids | 布尔 | true | false 只读取本设备配置的指标 |
 | [oids] | TOML 表 | 与 [walk] 合计至少一项 | 指标名映射到数字实例 OID，设备同名键覆盖公共键 |

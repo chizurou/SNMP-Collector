@@ -1,3 +1,4 @@
+device_dir = true # false 表示直接写入输出根目录
 credential = "office"
 interval = 300
 port = 161
